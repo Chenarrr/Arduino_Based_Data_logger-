@@ -1,0 +1,18 @@
+flowchart TD
+    A[User Request] --> B{Plan in Memory?};
+    B -->|Yes| C[Load Plan from Memory];
+    B -->|No| D[Generate New Plan];
+    C --> E[Display & Allow Edits in UI];
+    D --> E;
+    E --> F[Save Plan];
+    F --> G[Execute Plan];
+
+    subgraph G [Plan Execution]
+        direction LR
+        G1[For each step] --> G2{Select Agent};
+        G2 --> G3[Execute Tool Call];
+        G3 --> G4[Trace Execution];
+        G4 --> G1;
+    end
+
+    G --> H[End];
