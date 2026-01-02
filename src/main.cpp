@@ -3,54 +3,111 @@
 #include <RTCZero.h>
 #include <DHT.h>
 
-#define DHTPIN 2
-#define AUDIO_PIN 3
+// Pin definitions
+#define DHTPIN 1
+#define AUDIO_PIN 0
 #define SD_CS_PIN 28
 #define LED_PIN LED_BUILTIN
+
+// Sensor configuration
 #define DHTTYPE DHT11
 #define DEBOUNCE_DELAY 500
 #define LOG_INTERVAL 2000
 
+// Global objects
 DHT dht(DHTPIN, DHTTYPE);
 RTCZero rtc;
 File dataFile;
 
+// State variables
 bool isLogging = false;
 bool lastAudioState = LOW;
 unsigned long lastDebounceTime = 0;
 unsigned long lastLogTime = 0;
 const char* fileName = "datalog.csv";
 
-void initializeSerial();
-void initializeDHT();
-void initializeRTC();
-void initializeSDCard();
-void setupDataFile();
+// Function prototypes
+void logEvent(const char* event);
 void logData();
-String getTimestamp();
-void checkAudioTrigger();
-void printWelcomeMessage();
-void printReadyMessage();
+String getDate();
+String getTime();
 
 void setup() {
-  initializeSerial();
-  printWelcomeMessage();
+  Serial.begin(9600);
+  while (!Serial && millis() < 5000);
   
   pinMode(AUDIO_PIN, INPUT);
   pinMode(LED_PIN, OUTPUT);
   digitalWrite(LED_PIN, LOW);
   
-  initializeDHT();
-  initializeRTC();
-  initializeSDCard();
-  setupDataFile();
+  Serial.println("\n=== Arduino MKR Zero Data Logger ===\n");
   
-  printReadyMessage();
+  // Initialize DHT11
+  Serial.print("Initializing DHT11...");
+  dht.begin();
+  delay(100);
+  Serial.println(" OK");
+  
+  // Initialize RTC
+  Serial.print("Initializing RTC...");
+  rtc.begin();
+  rtc.setTime(7, 14, 0);      // Set time: HH:MM:SS
+  rtc.setDate(1, 2, 26);      // Set date: DD:MM:YY (1 Jan 2026)
+  Serial.println(" OK");
+  
+  // Initialize SD card
+  Serial.print("Initializing SD card...");
+  if (!SD.begin(SD_CS_PIN)) {
+    Serial.println(" FAILED!");
+    while (1) {
+      digitalWrite(LED_PIN, HIGH);
+      delay(200);
+      digitalWrite(LED_PIN, LOW);
+      delay(200);
+    }
+  }
+  Serial.println(" OK");
+  
+  // Create file with header
+  if (!SD.exists(fileName)) {
+    dataFile = SD.open(fileName, FILE_WRITE);
+    if (dataFile) {
+      dataFile.println("TYPE,DATE,TIME,TEMP_C,HUMIDITY");
+      dataFile.close();
+      Serial.println("Created new file: datalog.csv");
+    }
+  }
+  
+  Serial.println("\n=== READY ===");
+  Serial.println("CLAP to start/stop logging\n");
 }
 
 void loop() {
-  checkAudioTrigger();
+  // Check audio trigger
+  bool audioState = digitalRead(AUDIO_PIN);
+  if (audioState == HIGH && lastAudioState == LOW) {
+    if ((millis() - lastDebounceTime) > DEBOUNCE_DELAY) {
+      isLogging = !isLogging;
+      lastDebounceTime = millis();
+      
+      if (isLogging) {
+        // Log START event
+        logEvent("START");
+        Serial.println("\n>>> LOGGING STARTED <<<");
+        Serial.println("TYPE\tDATE\t\tTIME\t\tTEMP_C\tHUMIDITY");
+        Serial.println("-----------------------------------------------------------");
+        digitalWrite(LED_PIN, HIGH);
+      } else {
+        // Log STOP event
+        logEvent("STOP");
+        Serial.println("\n>>> LOGGING STOPPED <<<\n");
+        digitalWrite(LED_PIN, LOW);
+      }
+    }
+  }
+  lastAudioState = audioState;
   
+  // Log data if active
   if (isLogging && (millis() - lastLogTime >= LOG_INTERVAL)) {
     lastLogTime = millis();
     logData();
@@ -59,144 +116,19 @@ void loop() {
   delay(50);
 }
 
-void initializeSerial() {
-  Serial.begin(9600);
-  unsigned long startTime = millis();
-  while (!Serial && (millis() - startTime < 5000)) {
-    delay(10);
+void logEvent(const char* event) {
+  String date = getDate();
+  String time = getTime();
+  
+  dataFile = SD.open(fileName, FILE_WRITE);
+  if (dataFile) {
+    dataFile.print("EVENT,");
+    dataFile.print(date);
+    dataFile.print(",");
+    dataFile.print(event);
+    dataFile.println(",,");
+    dataFile.close();
   }
-}
-
-void printWelcomeMessage() {
-  Serial.println();
-  Serial.println("╔═══════════════════════════════════════════════════════╗");
-  Serial.println("║        Arduino MKR Zero - DHT11 Data Logger           ║");
-  Serial.println("║                 PlatformIO Version                    ║");
-  Serial.println("╚═══════════════════════════════════════════════════════╝");
-  Serial.println();
-}
-
-void initializeDHT() {
-  Serial.print("[1/4] Initializing DHT11 sensor...");
-  dht.begin();
-  delay(100);
-  Serial.println(" ✓ DONE");
-}
-
-void initializeRTC() {
-  Serial.print("[2/4] Initializing Real-Time Clock...");
-  rtc.begin();
-  
-  rtc.setTime(14, 50, 0);
-  rtc.setDate(24, 12, 24);
-  
-  Serial.println(" ✓ DONE");
-  Serial.print("      Current time: ");
-  Serial.println(getTimestamp());
-}
-
-void initializeSDCard() {
-  Serial.print("[3/4] Initializing SD card...");
-  
-  if (!SD.begin(SD_CS_PIN)) {
-    Serial.println(" ✗ FAILED!");
-    Serial.println();
-    Serial.println("ERROR: SD card initialization failed!");
-    Serial.println("Please check:");
-    Serial.println("  • SD card is inserted properly");
-    Serial.println("  • SD card is formatted as FAT32");
-    Serial.println("  • SD card is not write-protected");
-    Serial.println("  • SD card is not corrupted");
-    Serial.println();
-    Serial.println("System halted. Fix the issue and press RESET button.");
-    
-    while (1) {
-      digitalWrite(LED_PIN, HIGH);
-      delay(200);
-      digitalWrite(LED_PIN, LOW);
-      delay(200);
-    }
-  }
-  
-  Serial.println(" ✓ DONE");
-}
-
-void setupDataFile() {
-  Serial.print("[4/4] Setting up data file...");
-  
-  if (!SD.exists(fileName)) {
-    dataFile = SD.open(fileName, FILE_WRITE);
-    if (dataFile) {
-      dataFile.println("Timestamp,Temperature(C),Humidity(%),Heat_Index(C)");
-      dataFile.close();
-      Serial.println(" ✓ DONE");
-      Serial.println("      Created new file: datalog.csv");
-    } else {
-      Serial.println(" ✗ FAILED");
-      Serial.println("      ERROR: Could not create log file!");
-    }
-  } else {
-    Serial.println(" ✓ DONE");
-    Serial.println("      Using existing file: datalog.csv");
-  }
-}
-
-void printReadyMessage() {
-  Serial.println();
-  Serial.println("╔═══════════════════════════════════════════════════════╗");
-  Serial.println("║                   SYSTEM READY!                       ║");
-  Serial.println("╚═══════════════════════════════════════════════════════╝");
-  Serial.println();
-  Serial.println("📋 INSTRUCTIONS:");
-  Serial.println("   • CLAP or make a LOUD SOUND to START logging");
-  Serial.println("   • CLAP again to STOP logging");
-  Serial.println("   • LED ON  = Logging active");
-  Serial.println("   • LED OFF = Logging stopped");
-  Serial.println();
-  Serial.println("⏳ Waiting for audio trigger...");
-  Serial.println("─────────────────────────────────────────────────────────");
-  Serial.println();
-}
-
-void checkAudioTrigger() {
-  bool audioState = digitalRead(AUDIO_PIN);
-  
-  if (audioState == HIGH && lastAudioState == LOW) {
-    if ((millis() - lastDebounceTime) > DEBOUNCE_DELAY) {
-      isLogging = !isLogging;
-      lastDebounceTime = millis();
-      
-      if (isLogging) {
-        Serial.println();
-        Serial.println("╔═══════════════════════════════════════════════════════╗");
-        Serial.println("║  ► LOGGING STARTED                                    ║");
-        Serial.println("╚═══════════════════════════════════════════════════════╝");
-        Serial.println();
-        Serial.println("┌──────────────────────┬──────────┬──────────┬──────────────┐");
-        Serial.println("│ Timestamp            │ Temp(°C) │ Humid(%) │ Heat Idx(°C) │");
-        Serial.println("├──────────────────────┼──────────┼──────────┼──────────────┤");
-        
-        digitalWrite(LED_PIN, HIGH);
-        
-      } else {
-        Serial.println("└──────────────────────┴──────────┴──────────┴──────────────┘");
-        Serial.println();
-        Serial.println("╔═══════════════════════════════════════════════════════╗");
-        Serial.println("║  ■ LOGGING STOPPED                                    ║");
-        Serial.println("╚═══════════════════════════════════════════════════════╝");
-        Serial.println();
-        Serial.println("✓ Data saved to SD card: datalog.csv");
-        Serial.println();
-        Serial.println("⏳ Waiting for audio trigger...");
-        Serial.println("─────────────────────────────────────────────────────────");
-        Serial.println();
-        
-        digitalWrite(LED_PIN, LOW);
-      }
-    }
-  }
-  
-  lastAudioState = audioState;
 }
 
 void logData() {
@@ -204,52 +136,50 @@ void logData() {
   float temperature = dht.readTemperature();
   
   if (isnan(humidity) || isnan(temperature)) {
-    Serial.println("│ ERROR: DHT sensor read failed!                              │");
+    Serial.println("ERROR: Sensor read failed!");
     return;
   }
   
-  float heatIndex = dht.computeHeatIndex(temperature, humidity, false);
-  String timestamp = getTimestamp();
+  String date = getDate();
+  String time = getTime();
   
-  String dataString = timestamp + "," + 
-                     String(temperature, 2) + "," + 
-                     String(humidity, 2) + "," + 
-                     String(heatIndex, 2);
-  
+  // Write to SD card
   dataFile = SD.open(fileName, FILE_WRITE);
   if (dataFile) {
-    dataFile.println(dataString);
+    dataFile.print("DATA,");
+    dataFile.print(date);
+    dataFile.print(",");
+    dataFile.print(time);
+    dataFile.print(",");
+    dataFile.print(temperature, 1);
+    dataFile.print(",");
+    dataFile.println(humidity, 1);
     dataFile.close();
     
-    Serial.print("│ ");
-    Serial.print(timestamp);
-    Serial.print(" │ ");
-    
-    if (temperature < 10) Serial.print(" ");
+    // Print to Serial Monitor
+    Serial.print("DATA\t");
+    Serial.print(date);
+    Serial.print("\t");
+    Serial.print(time);
+    Serial.print("\t");
     Serial.print(temperature, 1);
-    Serial.print("    │ ");
-    
-    if (humidity < 10) Serial.print(" ");
-    Serial.print(humidity, 1);
-    Serial.print("    │ ");
-    
-    if (heatIndex < 10) Serial.print(" ");
-    Serial.print(heatIndex, 1);
-    Serial.println("       │");
-    
-  } else {
-    Serial.println("│ ERROR: Could not write to SD card!                          │");
+    Serial.print("\t");
+    Serial.println(humidity, 1);
   }
 }
 
-/// @brief 
-/// @return 
-String getTimestamp() {
-  char buffer[20];
-  sprintf(buffer, "20%02d-%02d-%02d %02d:%02d:%02d",
-          rtc.getYear(), 
+String getDate() {
+  char buffer[12];
+  sprintf(buffer, "%d/%d/20%02d", 
           rtc.getMonth(), 
-          rtc.getDay(),
+          rtc.getDay(), 
+          rtc.getYear());
+  return String(buffer);
+}
+
+String getTime() {
+  char buffer[10];
+  sprintf(buffer, "%d:%02d:%02d",
           rtc.getHours(), 
           rtc.getMinutes(), 
           rtc.getSeconds());
